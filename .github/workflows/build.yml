@@ -90,13 +90,6 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources><string name="app_name">TriggerBot</string></resources>
           EOF
-          cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
-          distributionBase=GRADLE_USER_HOME
-          distributionPath=wrapper/dists
-          distributionUrl=https\://services.gradle.org/distributions/gradle-8.2-bin.zip
-          zipStoreBase=GRADLE_USER_HOME
-          zipStorePath=wrapper/dists
-          EOF
       - name: Write Kotlin Code
         run: |
           cat << 'EOF' > app/src/main/java/com/opt/trigger/MainActivity.kt
