@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 2
-                  versionName "1.1"
+                  versionCode 3
+                  versionName "1.2"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -64,6 +64,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.VIBRATE" />
               <application android:label="TriggerBot" android:icon="@android:drawable/ic_menu_camera" android:theme="@style/Theme.AppCompat.Light.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -159,7 +160,7 @@ jobs:
               override fun onDestroy() { instance = null; super.onDestroy() }
               fun tap(x: Float, y: Float) {
                   val path = Path().apply { moveTo(x, y) }
-                  val stroke = GestureDescription.StrokeDescription(path, 0, 40)
+                  val stroke = GestureDescription.StrokeDescription(path, 0, 30)
                   val gesture = GestureDescription.Builder().addStroke(stroke).build()
                   dispatchGesture(gesture, null, null)
               }
@@ -175,7 +176,7 @@ jobs:
           import android.content.Intent
           import android.content.pm.ServiceInfo
           import android.graphics.PixelFormat
-          import android.hardware.display.DisplayManager
+          android.hardware.display.DisplayManager
           import android.hardware.display.VirtualDisplay
           import android.media.ImageReader
           import android.media.projection.MediaProjection
@@ -184,6 +185,9 @@ jobs:
           import android.os.Handler
           import android.os.IBinder
           import android.os.Looper
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
           import android.util.DisplayMetrics
           import android.view.WindowManager
           class ScreenService : Service() {
@@ -191,11 +195,21 @@ jobs:
               private var virtualDisplay: VirtualDisplay? = null
               private var imageReader: ImageReader? = null
               private val handler = Handler(Looper.getMainLooper())
+              private var lastTapTime = 0L
+              private val TAP_COOLDOWN = 150L
+              companion object {
+                  var fireXPercent = 0.85f
+                  var fireYPercent = 0.65f
+                  var detectSize = 20
+                  var rMin = 100
+                  var gMax = 150
+                  var bMax = 150
+              }
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() {
                   super.onCreate()
                   createChannel()
-                  val notif = getNotification()
+                  val notif = getNotification("Starting...")
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                   } else {
@@ -242,15 +256,55 @@ jobs:
                   val rowStride = plane.rowStride
                   val cx = width / 2
                   val cy = height / 2
-                  val bufferPos = (cy * rowStride) + (cx * pixelStride)
-                  buffer.position(bufferPos)
-                  val r = buffer.get().toInt() and 0xFF
-                  val g = buffer.get().toInt() and 0xFF
-                  val b = buffer.get().toInt() and 0xFF
-                  val isTarget = (r > 150 && g < 120 && b < 120)
-                  if (isTarget) {
-                      TapService.instance?.tap(cx.toFloat(), cy.toFloat())
+                  val half = detectSize / 2
+                  var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
+                  for (dy in -half..half step 2) {
+                      for (dx in -half..half step 2) {
+                          val px = cx + dx
+                          val py = cy + dy
+                          if (px < 0 || px >= width || py < 0 || py >= height) continue
+                          val pos = (py * rowStride) + (px * pixelStride)
+                          if (pos + 3 >= buffer.capacity()) continue
+                          buffer.position(pos)
+                          rSum += buffer.get().toInt() and 0xFF
+                          gSum += buffer.get().toInt() and 0xFF
+                          bSum += buffer.get().toInt() and 0xFF
+                          buffer.get()
+                          count++
+                      }
                   }
+                  if (count == 0) return
+                  val rAvg = rSum / count
+                  val gAvg = gSum / count
+                  val bAvg = bSum / count
+                  val isTarget = (rAvg > rMin && gAvg < gMax && bAvg < bMax)
+                  if (isTarget) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastTapTime > TAP_COOLDOWN) {
+                          lastTapTime = now
+                          val fireX = width * fireXPercent
+                          val fireY = height * fireYPercent
+                          TapService.instance?.tap(fireX, fireY)
+                          vibrate()
+                          updateNotification("FIRE! R=$rAvg G=$gAvg B=$bAvg")
+                      }
+                  }
+              }
+              private fun vibrate() {
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                          vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE))
+                      } else {
+                          @Suppress("DEPRECATION")
+                          val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                              v.vibrate(VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE))
+                          } else {
+                              @Suppress("DEPRECATION") v.vibrate(30)
+                          }
+                      }
+                  } catch (e: Exception) {}
               }
               private fun createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -258,16 +312,22 @@ jobs:
                       (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
                   }
               }
-              private fun getNotification(): Notification {
+              private fun getNotification(text: String): Notification {
                   val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                       Notification.Builder(this, "trig")
                   else
                       @Suppress("DEPRECATION") Notification.Builder(this)
                   return builder
                       .setContentTitle("TriggerBot")
-                      .setContentText("Active")
+                      .setContentText(text)
                       .setSmallIcon(android.R.drawable.ic_menu_camera)
                       .build()
+              }
+              private fun updateNotification(text: String) {
+                  try {
+                      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      nm.notify(1, getNotification(text))
+                  } catch (e: Exception) {}
               }
               override fun onDestroy() {
                   virtualDisplay?.release()
