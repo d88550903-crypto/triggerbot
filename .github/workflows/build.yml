@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 8
-                  versionName "1.7"
+                  versionCode 9
+                  versionName "1.8"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -163,14 +163,11 @@ jobs:
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
               override fun onInterrupt() {}
               override fun onDestroy() { instance = null; super.onDestroy() }
-              fun tap(x: Float, y: Float) {
+              fun tap(x: Float, y: Float): Boolean {
                   val path = Path().apply { moveTo(x, y) }
-                  val stroke = GestureDescription.StrokeDescription(path, 0, 30)
+                  val stroke = GestureDescription.StrokeDescription(path, 0, 60)
                   val gesture = GestureDescription.Builder().addStroke(stroke).build()
-                  dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
-                      override fun onCompleted(gestureDescription: GestureDescription?) {}
-                      override fun onCancelled(gestureDescription: GestureDescription?) {}
-                  }, null)
+                  return dispatchGesture(gesture, null, null)
               }
           }
           EOF
@@ -207,10 +204,8 @@ jobs:
               private val TAP_COOLDOWN = 120L
               private var frameCount = 0
               companion object {
-                  const val BASE_WIDTH = 2400
-                  const val BASE_HEIGHT = 1080
-                  const val FIRE_X_BASE = 2107f
-                  const val FIRE_Y_BASE = 979f
+                  const val FIRE_X = 2107f
+                  const val FIRE_Y = 979f
               }
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() {
@@ -225,7 +220,7 @@ jobs:
               }
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   if (!MainActivity.projectionReady || MainActivity.savedData == null) {
-                      updateNotification("ERROR: not ready ready=${MainActivity.projectionReady} data=${MainActivity.savedData != null}")
+                      updateNotification("ERROR: not ready")
                       return START_NOT_STICKY
                   }
                   val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -260,7 +255,7 @@ jobs:
                       val image = reader.acquireLatestImage()
                       if (image != null) {
                           frameCount++
-                          if (frameCount % 10 == 0) {
+                          if (frameCount % 8 == 0) {
                               processFrame(image, w, h)
                           }
                           image.close()
@@ -301,16 +296,14 @@ jobs:
                       val now = System.currentTimeMillis()
                       if (now - lastTapTime > TAP_COOLDOWN) {
                           lastTapTime = now
-                          val scaleX = width.toFloat() / BASE_WIDTH
-                          val scaleY = height.toFloat() / BASE_HEIGHT
-                          val fireX = FIRE_X_BASE * scaleX
-                          val fireY = FIRE_Y_BASE * scaleY
-                          TapService.instance?.tap(fireX, fireY)
+                          val inst = if (TapService.instance != null) "ok" else "NULL"
+                          val disp = TapService.instance?.tap(FIRE_X, FIRE_Y) ?: false
                           vibrate()
-                          updateNotification("FIRE! skin=$skinCount avgRGB($avgR,$avgG,$avgB) tap(${fireX.toInt()},${fireY.toInt()})")
+                          updateNotification("FIRE! inst=$inst disp=$disp scr=${width}x${height} tap=${FIRE_X.toInt()},${FIRE_Y.toInt()}")
                       }
-                  } else if (frameCount % 50 == 0) {
-                      updateNotification("scanning... frame=$frameCount avgRGB($avgR,$avgG,$avgB) skin=$skinCount")
+                  } else if (frameCount % 100 == 0) {
+                      val inst = if (TapService.instance != null) "ok" else "NULL"
+                      updateNotification("scan f=$frameCount avg($avgR,$avgG,$avgB) skin=$skinCount inst=$inst scr=${width}x${height}")
                   }
               }
               private fun isSkin(r: Int, g: Int, b: Int): Boolean {
