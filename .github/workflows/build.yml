@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 7
-                  versionName "1.6"
+                  versionCode 8
+                  versionName "1.7"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -110,7 +110,8 @@ jobs:
           import androidx.appcompat.app.AppCompatActivity
           class MainActivity : AppCompatActivity() {
               companion object {
-                  var savedCode = -1
+                  var projectionReady = false
+                  var savedCode = 0
                   var savedData: Intent? = null
               }
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,13 +134,11 @@ jobs:
               }
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                   super.onActivityResult(requestCode, resultCode, data)
-                  if (requestCode == 1001) {
-                      if (resultCode == RESULT_OK && data != null) {
-                          savedCode = resultCode
-                          savedData = data
-                          val intent = Intent(this, ScreenService::class.java)
-                          startForegroundService(intent)
-                      }
+                  if (requestCode == 1001 && resultCode == RESULT_OK && data != null) {
+                      savedCode = resultCode
+                      savedData = data
+                      projectionReady = true
+                      startForegroundService(Intent(this, ScreenService::class.java))
                   }
               }
               private fun isAccEnabled(): Boolean {
@@ -225,14 +224,12 @@ jobs:
                   }
               }
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val code = MainActivity.savedCode
-                  val data = MainActivity.savedData
-                  if (code == -1 || data == null) {
-                      updateNotification("ERROR: no projection data (code=$code)")
+                  if (!MainActivity.projectionReady || MainActivity.savedData == null) {
+                      updateNotification("ERROR: not ready ready=${MainActivity.projectionReady} data=${MainActivity.savedData != null}")
                       return START_NOT_STICKY
                   }
                   val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                  mediaProjection = mpm.getMediaProjection(code, data)
+                  mediaProjection = mpm.getMediaProjection(MainActivity.savedCode, MainActivity.savedData!!)
                   if (mediaProjection == null) {
                       updateNotification("ERROR: projection null")
                       return START_NOT_STICKY
