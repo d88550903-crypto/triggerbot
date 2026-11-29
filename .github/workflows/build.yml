@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 5
-                  versionName "1.4"
+                  versionCode 6
+                  versionName "1.5"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -65,6 +65,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
               <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <application android:label="TriggerBot" android:icon="@android:drawable/ic_menu_camera" android:theme="@style/Theme.AppCompat.Light.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -108,6 +109,10 @@ jobs:
           import android.view.Gravity
           import androidx.appcompat.app.AppCompatActivity
           class MainActivity : AppCompatActivity() {
+              companion object {
+                  var pendingResultCode = -1
+                  var pendingResultData: Intent? = null
+              }
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
@@ -115,12 +120,12 @@ jobs:
                   val btn = Button(this).apply { text = "START TRIGGER" }
                   btn.setOnClickListener {
                       if (!isAccEnabled()) {
+                          status.text = "Step 1: Enable Accessibility first"
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                      } else {
-                          val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                          startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
-                          status.text = "Status: Running"
+                          return@setOnClickListener
                       }
+                      val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                      startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
                   }
                   layout.addView(status)
                   layout.addView(btn)
@@ -128,12 +133,18 @@ jobs:
               }
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                   super.onActivityResult(requestCode, resultCode, data)
-                  if (requestCode == 1001 && resultCode == RESULT_OK && data != null) {
-                      val intent = Intent(this, ScreenService::class.java).apply {
-                          putExtra("code", resultCode)
-                          putExtra("data", data)
+                  if (requestCode == 1001) {
+                      if (resultCode == RESULT_OK && data != null) {
+                          pendingResultCode = resultCode
+                          pendingResultData = data
+                          val intent = Intent(this, ScreenService::class.java).apply {
+                              putExtra("code", resultCode)
+                              putExtra("data", data)
+                          }
+                          startForegroundService(intent)
+                      } else {
+                          findViewById<TextView>(android.R.id.text1)?.text = "Permission denied"
                       }
-                      startForegroundService(intent)
                   }
               }
               private fun isAccEnabled(): Boolean {
@@ -162,7 +173,10 @@ jobs:
                   val path = Path().apply { moveTo(x, y) }
                   val stroke = GestureDescription.StrokeDescription(path, 0, 30)
                   val gesture = GestureDescription.Builder().addStroke(stroke).build()
-                  dispatchGesture(gesture, null, null)
+                  dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                      override fun onCompleted(gestureDescription: GestureDescription?) {}
+                      override fun onCancelled(gestureDescription: GestureDescription?) {}
+                  }, null)
               }
           }
           EOF
@@ -197,18 +211,18 @@ jobs:
               private val handler = Handler(Looper.getMainLooper())
               private var lastTapTime = 0L
               private val TAP_COOLDOWN = 120L
+              private var frameCount = 0
               companion object {
                   const val BASE_WIDTH = 2400
                   const val BASE_HEIGHT = 1080
                   const val FIRE_X_BASE = 2107f
                   const val FIRE_Y_BASE = 979f
-                  var detectSize = 24
               }
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() {
                   super.onCreate()
                   createChannel()
-                  val notif = getNotification("Starting...")
+                  val notif = getNotification("Service created OK")
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                   } else {
@@ -221,11 +235,24 @@ jobs:
                       intent?.getParcelableExtra("data", Intent::class.java)
                   else
                       @Suppress("DEPRECATION") intent?.getParcelableExtra<Intent>("data")
-                  if (code != -1 && data != null) {
-                      val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                      mediaProjection = mpm.getMediaProjection(code, data)
-                      startCapture()
+                  if (code == -1 || data == null) {
+                      updateNotification("ERROR: no projection data")
+                      return START_NOT_STICKY
                   }
+                  val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  mediaProjection = mpm.getMediaProjection(code, data)
+                  if (mediaProjection == null) {
+                      updateNotification("ERROR: projection null")
+                      return START_NOT_STICKY
+                  }
+                  mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() {
+                          updateNotification("Projection stopped")
+                          stopSelf()
+                      }
+                  }, handler)
+                  startCapture()
+                  updateNotification("Running - waiting for frames...")
                   return START_STICKY
               }
               private fun startCapture() {
@@ -243,7 +270,10 @@ jobs:
                   imageReader?.setOnImageAvailableListener({ reader ->
                       val image = reader.acquireLatestImage()
                       if (image != null) {
-                          processFrame(image, w, h)
+                          frameCount++
+                          if (frameCount % 10 == 0) {
+                              processFrame(image, w, h)
+                          }
                           image.close()
                       }
                   }, handler)
@@ -255,10 +285,9 @@ jobs:
                   val rowStride = plane.rowStride
                   val cx = width / 2
                   val cy = height / 2
-                  val half = detectSize / 2
+                  val half = 12
+                  var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
                   var skinCount = 0
-                  var totalPixels = 0
-                  var rSum = 0; var gSum = 0; var bSum = 0
                   for (dy in -half..half step 2) {
                       for (dx in -half..half step 2) {
                           val px = cx + dx
@@ -271,14 +300,15 @@ jobs:
                           val g = buffer.get().toInt() and 0xFF
                           val b = buffer.get().toInt() and 0xFF
                           buffer.get()
-                          totalPixels++
-                          if (isSkinColor(r, g, b)) {
-                              skinCount++
-                              rSum += r; gSum += g; bSum += b
-                          }
+                          rSum += r; gSum += g; bSum += b; count++
+                          if (isSkin(r, g, b)) skinCount++
                       }
                   }
-                  if (skinCount >= 3) {
+                  if (count == 0) return
+                  val avgR = rSum / count
+                  val avgG = gSum / count
+                  val avgB = bSum / count
+                  if (skinCount >= 2) {
                       val now = System.currentTimeMillis()
                       if (now - lastTapTime > TAP_COOLDOWN) {
                           lastTapTime = now
@@ -288,44 +318,40 @@ jobs:
                           val fireY = FIRE_Y_BASE * scaleY
                           TapService.instance?.tap(fireX, fireY)
                           vibrate()
-                          val avgR = rSum / skinCount
-                          val avgG = gSum / skinCount
-                          val avgB = bSum / skinCount
-                          updateNotification("FIRE! skin=$skinCount/$totalPixels RGB($avgR,$avgG,$avgB) tap($fireX.toInt(),$fireY.toInt()) scr(${width}x$height)")
+                          updateNotification("FIRE! skin=$skinCount avgRGB($avgR,$avgG,$avgB) tap(${fireX.toInt()},${fireY.toInt()})")
                       }
+                  } else if (frameCount % 50 == 0) {
+                      updateNotification("scanning... frame=$frameCount avgRGB($avgR,$avgG,$avgB) skin=$skinCount")
                   }
               }
-              private fun isSkinColor(r: Int, g: Int, b: Int): Boolean {
-                  if (r < 95 || g < 40 || b < 20) return false
+              private fun isSkin(r: Int, g: Int, b: Int): Boolean {
+                  if (r < 90 || g < 40 || b < 20) return false
                   if (r <= g || r <= b) return false
                   val max = Math.max(r, Math.max(g, b))
                   val min = Math.min(r, Math.min(g, b))
                   if (max - min < 15) return false
-                  if (Math.abs(r - g) < 15) return false
-                  if (r > 200 && g > 140 && b > 100 && r > g && g > b) return true
-                  if (r > 150 && g > 100 && g < 160 && b > 60 && b < 130 && r > g && g > b) return true
-                  if (r > 130 && r < 220 && g > 80 && g < 170 && b > 60 && b < 140 && r - b > 20) return true
-                  return false
+                  if (r - g < 10) return false
+                  return true
               }
               private fun vibrate() {
                   try {
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                           val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                          vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE))
+                          vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
                       } else {
                           @Suppress("DEPRECATION")
                           val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                              v.vibrate(VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE))
+                              v.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
                           } else {
-                              @Suppress("DEPRECATION") v.vibrate(30)
+                              @Suppress("DEPRECATION") v.vibrate(40)
                           }
                       }
                   } catch (e: Exception) {}
               }
               private fun createChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      val ch = NotificationChannel("trig", "Trigger", NotificationManager.IMPORTANCE_LOW)
+                      val ch = NotificationChannel("trig", "Trigger", NotificationManager.IMPORTANCE_DEFAULT)
                       (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
                   }
               }
@@ -338,6 +364,7 @@ jobs:
                       .setContentTitle("TriggerBot")
                       .setContentText(text)
                       .setSmallIcon(android.R.drawable.ic_menu_camera)
+                      .setOngoing(true)
                       .build()
               }
               private fun updateNotification(text: String) {
