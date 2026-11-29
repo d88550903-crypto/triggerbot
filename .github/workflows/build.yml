@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 4
-                  versionName "1.3"
+                  versionCode 5
+                  versionName "1.4"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -196,11 +196,13 @@ jobs:
               private var imageReader: ImageReader? = null
               private val handler = Handler(Looper.getMainLooper())
               private var lastTapTime = 0L
-              private val TAP_COOLDOWN = 150L
+              private val TAP_COOLDOWN = 120L
               companion object {
-                  var fireXPercent = 0.85f
-                  var fireYPercent = 0.65f
-                  var contrastThreshold = 40
+                  const val BASE_WIDTH = 2400
+                  const val BASE_HEIGHT = 1080
+                  const val FIRE_X_BASE = 2107f
+                  const val FIRE_Y_BASE = 979f
+                  var detectSize = 24
               }
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() {
@@ -253,8 +255,10 @@ jobs:
                   val rowStride = plane.rowStride
                   val cx = width / 2
                   val cy = height / 2
-                  val half = 10
-                  var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
+                  val half = detectSize / 2
+                  var skinCount = 0
+                  var totalPixels = 0
+                  var rSum = 0; var gSum = 0; var bSum = 0
                   for (dy in -half..half step 2) {
                       for (dx in -half..half step 2) {
                           val px = cx + dx
@@ -263,51 +267,45 @@ jobs:
                           val pos = (py * rowStride) + (px * pixelStride)
                           if (pos + 3 >= buffer.capacity()) continue
                           buffer.position(pos)
-                          rSum += buffer.get().toInt() and 0xFF
-                          gSum += buffer.get().toInt() and 0xFF
-                          bSum += buffer.get().toInt() and 0xFF
+                          val r = buffer.get().toInt() and 0xFF
+                          val g = buffer.get().toInt() and 0xFF
+                          val b = buffer.get().toInt() and 0xFF
                           buffer.get()
-                          count++
+                          totalPixels++
+                          if (isSkinColor(r, g, b)) {
+                              skinCount++
+                              rSum += r; gSum += g; bSum += b
+                          }
                       }
                   }
-                  if (count == 0) return
-                  val rCenter = rSum / count
-                  val gCenter = gSum / count
-                  val bCenter = bSum / count
-                  val bgSamples = 20
-                  var rBgSum = 0; var gBgSum = 0; var bBgSum = 0; var bgCount = 0
-                  for (i in 0 until bgSamples) {
-                      val px = (width * (i + 1)) / (bgSamples + 1)
-                      val py = height / 4
-                      val pos = (py * rowStride) + (px * pixelStride)
-                      if (pos + 3 >= buffer.capacity()) continue
-                      buffer.position(pos)
-                      rBgSum += buffer.get().toInt() and 0xFF
-                      gBgSum += buffer.get().toInt() and 0xFF
-                      bBgSum += buffer.get().toInt() and 0xFF
-                      buffer.get()
-                      bgCount++
-                  }
-                  if (bgCount == 0) return
-                  val rBg = rBgSum / bgCount
-                  val gBg = gBgSum / bgCount
-                  val bBg = bBgSum / bgCount
-                  val diffR = Math.abs(rCenter - rBg)
-                  val diffG = Math.abs(gCenter - gBg)
-                  val diffB = Math.abs(bCenter - bBg)
-                  val maxDiff = Math.max(diffR, Math.max(diffG, diffB))
-                  val isTarget = maxDiff > contrastThreshold
-                  if (isTarget) {
+                  if (skinCount >= 3) {
                       val now = System.currentTimeMillis()
                       if (now - lastTapTime > TAP_COOLDOWN) {
                           lastTapTime = now
-                          val fireX = width * fireXPercent
-                          val fireY = height * fireYPercent
+                          val scaleX = width.toFloat() / BASE_WIDTH
+                          val scaleY = height.toFloat() / BASE_HEIGHT
+                          val fireX = FIRE_X_BASE * scaleX
+                          val fireY = FIRE_Y_BASE * scaleY
                           TapService.instance?.tap(fireX, fireY)
                           vibrate()
-                          updateNotification("FIRE! diff=$maxDiff C($rCenter,$gCenter,$bCenter) BG($rBg,$gBg,$bBg)")
+                          val avgR = rSum / skinCount
+                          val avgG = gSum / skinCount
+                          val avgB = bSum / skinCount
+                          updateNotification("FIRE! skin=$skinCount/$totalPixels RGB($avgR,$avgG,$avgB) tap($fireX.toInt(),$fireY.toInt()) scr(${width}x$height)")
                       }
                   }
+              }
+              private fun isSkinColor(r: Int, g: Int, b: Int): Boolean {
+                  if (r < 95 || g < 40 || b < 20) return false
+                  if (r <= g || r <= b) return false
+                  val max = Math.max(r, Math.max(g, b))
+                  val min = Math.min(r, Math.min(g, b))
+                  if (max - min < 15) return false
+                  if (Math.abs(r - g) < 15) return false
+                  if (r > 200 && g > 140 && b > 100 && r > g && g > b) return true
+                  if (r > 150 && g > 100 && g < 160 && b > 60 && b < 130 && r > g && g > b) return true
+                  if (r > 130 && r < 220 && g > 80 && g < 170 && b > 60 && b < 140 && r - b > 20) return true
+                  return false
               }
               private fun vibrate() {
                   try {
