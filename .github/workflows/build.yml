@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 6
-                  versionName "1.5"
+                  versionCode 7
+                  versionName "1.6"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -110,8 +110,8 @@ jobs:
           import androidx.appcompat.app.AppCompatActivity
           class MainActivity : AppCompatActivity() {
               companion object {
-                  var pendingResultCode = -1
-                  var pendingResultData: Intent? = null
+                  var savedCode = -1
+                  var savedData: Intent? = null
               }
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -120,7 +120,7 @@ jobs:
                   val btn = Button(this).apply { text = "START TRIGGER" }
                   btn.setOnClickListener {
                       if (!isAccEnabled()) {
-                          status.text = "Step 1: Enable Accessibility first"
+                          status.text = "Enable Accessibility first"
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                           return@setOnClickListener
                       }
@@ -135,15 +135,10 @@ jobs:
                   super.onActivityResult(requestCode, resultCode, data)
                   if (requestCode == 1001) {
                       if (resultCode == RESULT_OK && data != null) {
-                          pendingResultCode = resultCode
-                          pendingResultData = data
-                          val intent = Intent(this, ScreenService::class.java).apply {
-                              putExtra("code", resultCode)
-                              putExtra("data", data)
-                          }
+                          savedCode = resultCode
+                          savedData = data
+                          val intent = Intent(this, ScreenService::class.java)
                           startForegroundService(intent)
-                      } else {
-                          findViewById<TextView>(android.R.id.text1)?.text = "Permission denied"
                       }
                   }
               }
@@ -222,7 +217,7 @@ jobs:
               override fun onCreate() {
                   super.onCreate()
                   createChannel()
-                  val notif = getNotification("Service created OK")
+                  val notif = getNotification("Service created")
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                   } else {
@@ -230,13 +225,10 @@ jobs:
                   }
               }
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val code = intent?.getIntExtra("code", -1) ?: -1
-                  val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                      intent?.getParcelableExtra("data", Intent::class.java)
-                  else
-                      @Suppress("DEPRECATION") intent?.getParcelableExtra<Intent>("data")
+                  val code = MainActivity.savedCode
+                  val data = MainActivity.savedData
                   if (code == -1 || data == null) {
-                      updateNotification("ERROR: no projection data")
+                      updateNotification("ERROR: no projection data (code=$code)")
                       return START_NOT_STICKY
                   }
                   val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -252,7 +244,7 @@ jobs:
                       }
                   }, handler)
                   startCapture()
-                  updateNotification("Running - waiting for frames...")
+                  updateNotification("Running - waiting...")
                   return START_STICKY
               }
               private fun startCapture() {
