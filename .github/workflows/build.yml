@@ -49,8 +49,8 @@ jobs:
                   applicationId "com.opt.trigger"
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "1.1"
               }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -64,7 +64,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-              <application android:label="TriggerBot" android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+              <application android:label="TriggerBot" android:icon="@android:drawable/ic_menu_camera" android:theme="@style/Theme.AppCompat.Light.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -173,6 +173,7 @@ jobs:
           import android.app.Service
           import android.content.Context
           import android.content.Intent
+          import android.content.pm.ServiceInfo
           import android.graphics.PixelFormat
           import android.hardware.display.DisplayManager
           import android.hardware.display.VirtualDisplay
@@ -194,11 +195,19 @@ jobs:
               override fun onCreate() {
                   super.onCreate()
                   createChannel()
-                  startForeground(1, getNotification())
+                  val notif = getNotification()
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                      startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, notif)
+                  }
               }
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   val code = intent?.getIntExtra("code", -1) ?: -1
-                  val data = intent?.getParcelableExtra<Intent>("data")
+                  val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                      intent?.getParcelableExtra("data", Intent::class.java)
+                  else
+                      @Suppress("DEPRECATION") intent?.getParcelableExtra<Intent>("data")
                   if (code != -1 && data != null) {
                       val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                       mediaProjection = mpm.getMediaProjection(code, data)
@@ -209,7 +218,7 @@ jobs:
               private fun startCapture() {
                   val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
                   val metrics = DisplayMetrics()
-                  wm.defaultDisplay.getRealMetrics(metrics)
+                  @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)
                   val w = metrics.widthPixels
                   val h = metrics.heightPixels
                   imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
@@ -250,11 +259,15 @@ jobs:
                   }
               }
               private fun getNotification(): Notification {
-                  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      Notification.Builder(this, "trig").setContentTitle("TriggerBot").setContentText("Active").build()
-                  } else {
-                      Notification.Builder(this).setContentTitle("TriggerBot").build()
-                  }
+                  val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                      Notification.Builder(this, "trig")
+                  else
+                      @Suppress("DEPRECATION") Notification.Builder(this)
+                  return builder
+                      .setContentTitle("TriggerBot")
+                      .setContentText("Active")
+                      .setSmallIcon(android.R.drawable.ic_menu_camera)
+                      .build()
               }
               override fun onDestroy() {
                   virtualDisplay?.release()
