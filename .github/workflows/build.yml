@@ -13,8 +13,10 @@ jobs:
         uses: actions/setup-java@v4
         with:
           java-version: '17'
-          distribution: 'zulu'
-      - name: Generate Project Structure
+          distribution: 'temurin'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Generate Project
         run: |
           mkdir -p app/src/main/java/com/opt/trigger
           mkdir -p app/src/main/res/xml
@@ -22,17 +24,34 @@ jobs:
           mkdir -p gradle/wrapper
           echo "include ':app'" > settings.gradle
           cat << 'EOF' > build.gradle
-          buildscript { repositories { google(); mavenCentral() } dependencies { classpath 'com.android.tools.build:gradle:8.1.0' } }
+          buildscript {
+              ext.kotlin_version = '1.9.22'
+              repositories { google(); mavenCentral() }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.2.2'
+                  classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+              }
+          }
           allprojects { repositories { google(); mavenCentral() } }
           EOF
           cat << 'EOF' > app/build.gradle
-          plugins { id 'com.android.application' }
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
           android {
               namespace 'com.opt.trigger'
               compileSdk 34
-              defaultConfig { applicationId "com.opt.trigger"; minSdk 24; targetSdk 34; versionCode 1; versionName "1.0" }
+              defaultConfig {
+                  applicationId "com.opt.trigger"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
               buildTypes { release { minifyEnabled false } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = '17' }
           }
           dependencies { implementation 'androidx.appcompat:appcompat:1.6.1' }
           EOF
@@ -68,7 +87,14 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources><string name="app_name">TriggerBot</string></resources>
           EOF
-      - name: Write Kotlin Source Code
+          cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.2-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF
+      - name: Write Kotlin Code
         run: |
           cat << 'EOF' > app/src/main/java/com/opt/trigger/MainActivity.kt
           package com.opt.trigger
@@ -88,15 +114,15 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-                  val status = TextView(this).apply { text = "Статус: Ожидание" }
-                  val btn = Button(this).apply { text = "ЗАПУСТИТЬ ТРИГГЕР" }
+                  val status = TextView(this).apply { text = "Status: Idle" }
+                  val btn = Button(this).apply { text = "START TRIGGER" }
                   btn.setOnClickListener {
                       if (!isAccEnabled()) {
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       } else {
                           val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                           startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
-                          status.text = "Статус: Работает"
+                          status.text = "Status: Running"
                       }
                   }
                   layout.addView(status)
@@ -243,9 +269,9 @@ jobs:
           }
           EOF
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
       - name: Build APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --no-daemon
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
